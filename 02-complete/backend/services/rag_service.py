@@ -58,9 +58,18 @@ STOPWORDS = {
     "结合", "总结", "这份", "引用", "进行", "通过", "使用",
 }
 
-ZH_STOP_CHARS = set(
-    "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严"
-)
+
+class EmbeddingNotConfiguredError(ValueError):
+    """未配置外部 Embedding API 时抛出，用于前端弹出清晰提示。"""
+
+
+def has_embedding_config(cfg=None):
+    c = cfg or get_config()
+    return bool(
+        (c.get("embedding_api_url") or "").strip()
+        and (c.get("embedding_api_key") or "").strip()
+        and (c.get("embedding_model") or "").strip()
+    )
 
 _chroma_client = None
 _chroma_collection = None
@@ -118,66 +127,79 @@ def tokenize(text):
     return [t for t in (en_words + zh_grams) if t not in STOPWORDS]
 
 
-def _local_hash_embedding(text, dim=384):
-    """零下载本地特征哈希向量（384 维 L2 归一化），免外部权重直接驱动 Chroma 余弦检索。"""
-    vec = [0.0] * dim
-    low = (text or "").lower()
-    en_words = re.findall(r"[a-z0-9_+#.-]{2,}", low)
-    zh_chunks = re.findall(r"[\u4e00-\u9fff]+", low)
-    counts = Counter()
-    weights = {}
-    for w in en_words:
-        k = "e:" + w
-        counts[k] += 1
-        weights[k] = 2.4
-    for chunk in zh_chunks:
-        for i in range(len(chunk) - 1):
-            bg = chunk[i : i + 2]
-            if bg not in STOPWORDS:
-                k = "b:" + bg
-                counts[k] += 1
-                weights[k] = 1.6
-        for ch in chunk:
-            if ch not in ZH_STOP_CHARS:
-                k = "c:" + ch
-                counts[k] += 1
-                weights[k] = 0.65
-    if not counts:
-        vec[0] = 1.0
-        return vec
-    for tok, freq in counts.items():
-        h = hashlib.sha256(tok.encode("utf-8")).digest()
-        idx = int.from_bytes(h[:4], "little") % dim
-        sign = 1.0 if (h[4] & 1) == 0 else -1.0
-        vec[idx] += sign * weights[tok] * (1.0 + math.log(1.0 + freq))
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [round(v / norm, 6) for v in vec]
-
-
 def embed_text(text):
-    """按设置面板配置生成向量：优先调用 OpenAI 兼容 Embedding 接口，未配或失败时自动回退本地特征向量。"""
+    """调用设置面板配置的 OpenAI 兼容 Embedding 接口生成向量；未配置或调用失败直接抛错提示。"""
     cfg = get_config()
-    if (
-        cfg.get("embedding_provider") == "openai_compat"
-        and cfg.get("embedding_api_url")
-        and cfg.get("embedding_api_key")
-        and cfg.get("embedding_model")
-    ):
-        try:
-            res = requests.post(
-                cfg["embedding_api_url"],
-                headers={"Authorization": "Bearer " + cfg["embedding_api_key"]},
-                json={"model": cfg["embedding_model"], "input": text[:2000]},
-                timeout=(6, 20),
-                allow_redirects=False,
-            )
-            if res.status_code == 200:
-                vec = res.json()["data"][0]["embedding"]
-                if isinstance(vec, list) and vec:
-                    return [float(x) for x in vec], "openai_compat"
-        except Exception:
-            pass
-    return _local_hash_embedding(text), "local_hash"
+    if not has_embedding_config(cfg):
+        raise EmbeddingNotConfiguredError(
+            "尚未配置向量嵌入模型，请先前往「系统设置 → 知识库向量嵌入（硅基流动）」填写 API Key。"
+        )
+    url = cfg["embedding_api_url"].strip()
+    key = cfg["embedding_api_key"].strip()
+    model = cfg["embedding_model"].strip()
+    try:
+        res = requests.post(
+            url,
+            headers={"Authorization": "Bearer " + key},
+            json={"model": model, "input": (text or "")[:2000]},
+            timeout=(8, 25),
+            allow_redirects=False,
+        )
+    except requests.Timeout:
+        raise ValueError("向量嵌入接口响应超时，请检查网络或接口地址。") from None
+    except requests.RequestException:
+        raise ValueError("无法连接向量嵌入接口，请检查 Embedding API URL 是否正确。") from None
+
+    if res.status_code != 200:
+        raise ValueError(f"向量嵌入接口返回 {res.status_code}，请检查 API Key、模型名称或账户额度。")
+    try:
+        vec = res.json()["data"][0]["embedding"]
+        if not isinstance(vec, list) or not vec:
+            raise ValueError()
+        return [float(x) for x in vec], "openai_compat"
+    except (KeyError, IndexError, ValueError, TypeError):
+        raise ValueError("向量嵌入接口返回格式不兼容 OpenAI 标准。") from None
+
+
+def test_embedding_connection(embedding_api_url=None, embedding_api_key=None, embedding_model=None):
+    """在设置面板测试当前嵌入配置是否可用，支持未保存的表单直测。"""
+    cfg = get_config()
+    url = (embedding_api_url or cfg.get("embedding_api_url") or "").strip()
+    key = (embedding_api_key or "").strip()
+    if not key or "••••" in key:
+        key = (cfg.get("embedding_api_key") or "").strip()
+    model = (embedding_model or cfg.get("embedding_model") or "").strip()
+    if not url or not key or not model:
+        raise EmbeddingNotConfiguredError(
+            "尚未配置硅基流动 API Key，请先填写 API Key 再测试。"
+        )
+    try:
+        res = requests.post(
+            url,
+            headers={"Authorization": "Bearer " + key},
+            json={"model": model, "input": "团团笔记向量连通性测试"},
+            timeout=(8, 25),
+            allow_redirects=False,
+        )
+    except requests.Timeout:
+        raise ValueError("向量嵌入接口响应超时，请检查网络或接口地址。") from None
+    except requests.RequestException:
+        raise ValueError("无法连接向量嵌入接口，请检查 Embedding API URL 是否正确。") from None
+
+    if res.status_code != 200:
+        raise ValueError(f"向量嵌入接口返回 {res.status_code}，请检查 API Key、模型名称或账户额度。")
+    try:
+        vec = res.json()["data"][0]["embedding"]
+        if not isinstance(vec, list) or not vec:
+            raise ValueError()
+    except (KeyError, IndexError, ValueError, TypeError):
+        raise ValueError("向量嵌入接口返回格式不兼容 OpenAI 标准。") from None
+    return {
+        "ok": True,
+        "provider": "openai_compat",
+        "dim": len(vec),
+        "message": f"连接成功（{model} · {len(vec)} 维）",
+    }
 
 
 def chunk_text(text, chunk_size=400, overlap=60):
@@ -270,44 +292,53 @@ def init_rag():
     if doc_count == 0:
         for title, content, source in SEED_DOCS:
             add_document(title, content, source)
-    else:
-        # 若 Chroma 目录被清空或首次切换，自动补建向量索引
+    elif has_embedding_config():
         col = _get_collection()
         if col is not None and col.count() == 0:
-            rebuild_index()
+            try:
+                rebuild_index()
+            except ValueError:
+                pass
 
 
-def _index_doc_chunks(doc_id, title, content):
+def _index_doc_chunks(doc_id, title, content, allow_rebuild=True):
     cfg = get_config()
     chunks = chunk_text(content, int(cfg["rag_chunk_size"]), int(cfg["rag_chunk_overlap"]))
     if not chunks:
-        return 0
+        return 0, False
 
-    col = _get_collection()
+    emb_ready = has_embedding_config(cfg)
+    col = _get_collection() if emb_ready else None
     chroma_ids, chroma_embs, chroma_docs, chroma_metas = [], [], [], []
+    vector_indexed = False
 
     with closing(sqlite3.connect(DB)) as db, db:
         db.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (doc_id,))
         for idx, c_text in enumerate(chunks):
-            vec, _ = embed_text(f"{title}\n{c_text}")
+            vec = None
+            if emb_ready:
+                vec, _ = embed_text(f"{title}\n{c_text}")
             cur = db.execute(
                 "INSERT INTO kb_chunks(doc_id, chunk_index, content, embedding) VALUES (?, ?, ?, ?)",
-                (doc_id, idx, c_text, json.dumps(vec)),
+                (doc_id, idx, c_text, json.dumps(vec) if vec else ""),
             )
             chunk_id = cur.lastrowid
-            chroma_ids.append(f"c_{chunk_id}")
-            chroma_embs.append(vec)
-            chroma_docs.append(c_text)
-            chroma_metas.append({"doc_id": int(doc_id), "doc_title": title, "chunk_index": idx, "chunk_id": int(chunk_id)})
+            if vec is not None:
+                chroma_ids.append(f"c_{chunk_id}")
+                chroma_embs.append(vec)
+                chroma_docs.append(c_text)
+                chroma_metas.append({"doc_id": int(doc_id), "doc_title": title, "chunk_index": idx, "chunk_id": int(chunk_id)})
         db.execute("UPDATE kb_documents SET chunk_count = ? WHERE id = ?", (len(chunks), doc_id))
 
     if col is not None and chroma_ids:
         try:
             col.upsert(ids=chroma_ids, embeddings=chroma_embs, documents=chroma_docs, metadatas=chroma_metas)
+            vector_indexed = True
         except Exception:
-            # 维度变化（例如切换了 Embedding 模型）时自动重建整个 Chroma 集合
-            rebuild_index()
-    return len(chunks)
+            if allow_rebuild:
+                rebuild_index()
+                vector_indexed = True
+    return len(chunks), vector_indexed
 
 
 def add_document(title, content, source="text"):
@@ -325,13 +356,14 @@ def add_document(title, content, source="text"):
         )
         doc_id = cur.lastrowid
 
-    chunk_count = _index_doc_chunks(doc_id, clean_title, clean_content)
+    chunk_count, vector_indexed = _index_doc_chunks(doc_id, clean_title, clean_content)
     return {
         "id": doc_id,
         "title": clean_title,
         "content": clean_content,
         "source": clean_source,
         "chunk_count": chunk_count,
+        "vector_indexed": vector_indexed,
         "char_count": len(clean_content),
         "created_at": ts,
     }
@@ -390,30 +422,33 @@ def delete_document(doc_id):
 
 
 def rebuild_index():
-    """清空 Chroma 并按当前切片与嵌入配置重新建库。"""
+    """清空 Chroma 并按当前嵌入配置重新建库；未配置 Embedding API 时直接报错提示。"""
+    if not has_embedding_config():
+        raise EmbeddingNotConfiguredError(
+            "尚未配置向量嵌入模型，请先前往「系统设置 → 知识库向量嵌入（硅基流动）」填写 API Key。"
+        )
     _reset_collection()
     docs = list_documents()
     total_chunks = 0
     for d in docs:
-        total_chunks += _index_doc_chunks(d["id"], d["title"], d["content"])
+        cnt, _ = _index_doc_chunks(d["id"], d["title"], d["content"], allow_rebuild=False)
+        total_chunks += cnt
     return {"doc_count": len(docs), "chunk_count": total_chunks, "chroma_ready": HAS_CHROMA}
 
 
 def rag_status():
     cfg = get_config()
+    emb_ready = has_embedding_config(cfg)
     col = _get_collection()
     chroma_cnt = col.count() if col is not None else 0
     with closing(sqlite3.connect(DB)) as db:
         doc_cnt = db.execute("SELECT COUNT(*) FROM kb_documents").fetchone()[0]
         chunk_cnt = db.execute("SELECT COUNT(*) FROM kb_chunks").fetchone()[0]
-    emb_label = (
-        f"外部向量 ({cfg['embedding_model']})"
-        if cfg.get("embedding_provider") == "openai_compat" and cfg.get("embedding_api_key")
-        else "本地特征向量 (384维 · 免Key)"
-    )
+    emb_label = f"{cfg['embedding_model']}" if emb_ready else "未配置（请在系统设置填写）"
     return {
-        "engine": "ChromaDB 双轨 RAG" if HAS_CHROMA else "SQLite 降级双轨 RAG",
+        "engine": "ChromaDB 双轨 RAG" if (HAS_CHROMA and emb_ready) else "关键词检索（未配置向量模型）",
         "chroma_ready": HAS_CHROMA,
+        "embedding_ready": emb_ready,
         "chroma_count": chroma_cnt,
         "doc_count": doc_cnt,
         "chunk_count": chunk_cnt,
@@ -501,35 +536,41 @@ def search_dual_track(query, top_k=None, mode=None):
     vec_ranked = []
     vec_scores = {}
     if active_mode in ("hybrid", "vector"):
-        q_vec, _ = embed_text(q)
-        col = _get_collection()
-        if col is not None and col.count() > 0:
-            try:
-                n_res = min(max(k * 2, 4), col.count())
-                res = col.query(query_embeddings=[q_vec], n_results=n_res, include=["distances", "metadatas"])
-                metas = (res.get("metadatas") or [[]])[0]
-                dists = (res.get("distances") or [[]])[0]
-                for meta, dist in zip(metas, dists):
-                    cid = int(meta.get("chunk_id", -1))
-                    if cid not in chunk_map:
-                        continue
-                    sim = max(0.0, 1.0 - float(dist))
-                    if sim >= min_vec_sim:
-                        vec_scores[cid] = round(sim, 3)
-                vec_ranked = sorted(vec_scores.keys(), key=lambda c: vec_scores[c], reverse=True)
-            except Exception:
-                pass
+        if not has_embedding_config(cfg):
+            if active_mode == "vector":
+                raise EmbeddingNotConfiguredError(
+                    "尚未配置向量嵌入模型，请先前往「系统设置 → 知识库向量嵌入」填写 API URL、API Key 和模型名称。"
+                )
         else:
-            # 仅在未安装 chromadb 时的降级余弦检索
-            for cid, info in chunk_map.items():
-                try:
-                    c_vec = json.loads(info["embedding"]) if info["embedding"] else []
-                except ValueError:
-                    c_vec = []
-                sim = _cosine(q_vec, c_vec)
-                if sim >= min_vec_sim:
-                    vec_scores[cid] = round(sim, 3)
-            vec_ranked = sorted(vec_scores.keys(), key=lambda c: vec_scores[c], reverse=True)[: k * 2]
+            col = _get_collection()
+            try:
+                q_vec, _ = embed_text(q)
+                if col is not None and col.count() > 0:
+                    n_res = min(max(k * 2, 4), col.count())
+                    res = col.query(query_embeddings=[q_vec], n_results=n_res, include=["distances", "metadatas"])
+                    metas = (res.get("metadatas") or [[]])[0]
+                    dists = (res.get("distances") or [[]])[0]
+                    for meta, dist in zip(metas, dists):
+                        cid = int(meta.get("chunk_id", -1))
+                        if cid not in chunk_map:
+                            continue
+                        sim = max(0.0, 1.0 - float(dist))
+                        if sim >= min_vec_sim:
+                            vec_scores[cid] = round(sim, 3)
+                    vec_ranked = sorted(vec_scores.keys(), key=lambda c: vec_scores[c], reverse=True)
+                else:
+                    for cid, info in chunk_map.items():
+                        try:
+                            c_vec = json.loads(info["embedding"]) if info["embedding"] else []
+                        except ValueError:
+                            c_vec = []
+                        sim = _cosine(q_vec, c_vec)
+                        if sim >= min_vec_sim:
+                            vec_scores[cid] = round(sim, 3)
+                    vec_ranked = sorted(vec_scores.keys(), key=lambda c: vec_scores[c], reverse=True)[: k * 2]
+            except ValueError:
+                if active_mode == "vector":
+                    raise
 
     # ---------- RRF 倒数秩双轨融合 ----------
     candidates = set(kw_ranked) | set(vec_ranked)

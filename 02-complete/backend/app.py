@@ -7,7 +7,13 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 
-from services.client import CATEGORY_LABELS, ServiceError, is_demo_mode, test_llm_connection
+from services.client import (
+    CATEGORY_LABELS,
+    ServiceError,
+    fetch_provider_models,
+    is_demo_mode,
+    test_llm_connection,
+)
 from services.config_store import DB, get_config, get_public_settings, update_settings
 from services.llm_service import assist_reply, assist_reply_stream, split_into_items
 from services.memory_service import (
@@ -17,14 +23,17 @@ from services.memory_service import (
     maybe_record_cross_memory,
 )
 from services.rag_service import (
+    EmbeddingNotConfiguredError,
     add_document,
     delete_document,
     extract_text_from_upload,
+    has_embedding_config,
     init_rag,
     list_documents,
     rag_status,
     rebuild_index,
     search_dual_track,
+    test_embedding_connection,
 )
 from services.tts_service import CURATED_VOICES, synthesize_speech
 
@@ -382,14 +391,16 @@ def create_knowledge():
             doc = add_document(title, content, source="file")
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
-        return jsonify(doc=doc, status=rag_status()), 201
+        warn = "" if doc.get("vector_indexed") else "资料已保存（当前仅关键词检索），请前往「系统设置」配置向量嵌入模型以启用 Chroma 向量召回。"
+        return jsonify(doc=doc, status=rag_status(), warning=warn), 201
 
     data = request.get_json(silent=True) or {}
     try:
         doc = add_document(data.get("title"), data.get("content"), data.get("source") or "text")
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
-    return jsonify(doc=doc, status=rag_status()), 201
+    warn = "" if doc.get("vector_indexed") else "资料已保存（当前仅关键词检索），请前往「系统设置」配置向量嵌入模型以启用 Chroma 向量召回。"
+    return jsonify(doc=doc, status=rag_status(), warning=warn), 201
 
 
 @app.delete("/api/knowledge/<int:doc_id>")
@@ -413,8 +424,12 @@ def search_knowledge_api():
         return jsonify(error="请输入测试查询词。"), 400
     mode = data.get("mode")
     top_k = data.get("top_k")
-    hits = search_dual_track(q, top_k=top_k, mode=mode)
-    return jsonify(query=q, hits=hits, status=rag_status())
+    try:
+        hits = search_dual_track(q, top_k=top_k, mode=mode)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    warn = "" if has_embedding_config() else "尚未配置向量嵌入模型，当前仅返回关键词召回结果；前往「系统设置」配置后可开启 Chroma 向量双轨召回。"
+    return jsonify(query=q, hits=hits, warning=warn, status=rag_status())
 
 
 @app.post("/api/knowledge/rebuild")
@@ -422,7 +437,10 @@ def rebuild_knowledge_api():
     err = check_origin()
     if err:
         return err
-    info = rebuild_index()
+    try:
+        info = rebuild_index()
+    except (EmbeddingNotConfiguredError, ValueError) as exc:
+        return jsonify(error=str(exc)), 400
     return jsonify(ok=True, **info, status=rag_status())
 
 
@@ -461,8 +479,48 @@ def test_settings_api():
     err = check_origin()
     if err:
         return err
+    data = request.get_json(silent=True) or {}
     try:
-        res = test_llm_connection()
+        res = test_llm_connection(
+            api_base_url=data.get("api_base_url"),
+            api_key=data.get("api_key"),
+            chat_model=data.get("chat_model"),
+        )
+    except ServiceError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    return jsonify(res)
+
+
+@app.post("/api/settings/test-embedding")
+def test_embedding_api():
+    err = check_origin()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    try:
+        res = test_embedding_connection(
+            embedding_api_url=data.get("embedding_api_url"),
+            embedding_api_key=data.get("embedding_api_key"),
+            embedding_model=data.get("embedding_model"),
+        )
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    return jsonify(res)
+
+
+@app.post("/api/settings/models")
+def fetch_models_api():
+    err = check_origin()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    kind = "embedding" if data.get("kind") == "embedding" else "chat"
+    try:
+        res = fetch_provider_models(
+            api_base_url=data.get("api_base_url"),
+            api_key=data.get("api_key"),
+            kind=kind,
+        )
     except ServiceError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     return jsonify(res)

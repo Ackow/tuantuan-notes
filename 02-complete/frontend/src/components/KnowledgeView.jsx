@@ -41,8 +41,12 @@ export default function KnowledgeView({
       return;
     }
     try {
-      const res = await api(`/api/knowledge/search?q=${encodeURIComponent(q)}`);
+      const res = await api("/api/knowledge/search", {
+        method: "POST",
+        body: JSON.stringify({ query: q }),
+      });
       setTestHits(res.hits || []);
+      if (res.warning) onToast(res.warning);
     } catch (err) {
       onToast(err.message);
     }
@@ -83,6 +87,7 @@ export default function KnowledgeView({
   async function handleSubmitImport() {
     setImporting(true);
     try {
+      let res;
       if (importTab === "file") {
         if (!pendingFile) {
           onToast("请先选择或拖入本地文件");
@@ -92,21 +97,21 @@ export default function KnowledgeView({
         const fd = new FormData();
         fd.append("file", pendingFile);
         if (fileTitle.trim()) fd.append("title", fileTitle.trim());
-        await api("/api/knowledge", { method: "POST", body: fd });
+        res = await api("/api/knowledge", { method: "POST", body: fd });
       } else {
         if (!textTitle.trim() || !textContent.trim()) {
           onToast("请填写资料标题和正文内容");
           setImporting(false);
           return;
         }
-        await api("/api/knowledge", {
+        res = await api("/api/knowledge", {
           method: "POST",
           body: JSON.stringify({ title: textTitle.trim(), content: textContent.trim() }),
         });
       }
       setImportOpen(false);
       await onReloadKnowledge();
-      onToast("资料已切片并写入 Chroma 知识库");
+      onToast(res?.warning || "资料已切片并写入 Chroma 知识库");
     } catch (err) {
       onToast(err.message);
     } finally {
@@ -134,7 +139,11 @@ export default function KnowledgeView({
         <div className="rag-test-head">
           <div>
             <div className="card-section-title">双轨召回测试</div>
-            <div className="card-section-sub">Chroma 向量：{ragStatus.chroma_count || 0} 条</div>
+            <div className="card-section-sub">
+              {ragStatus.embedding_ready
+                ? `Chroma 向量：${ragStatus.chroma_count || 0} 条 · ${ragStatus.embedding_label}`
+                : "未配置向量嵌入（当前仅关键词召回，前往「系统设置」配置）"}
+            </div>
           </div>
           <Button variant="ghost" disabled={rebuilding} onClick={handleRebuild}>
             {rebuilding ? "重建中…" : "重建索引"}

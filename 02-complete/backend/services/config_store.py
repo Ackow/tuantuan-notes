@@ -12,15 +12,14 @@ SETTINGS_FILE = ROOT / "settings.json"
 
 def _env_defaults():
     env = dotenv_values(ROOT / ".env", interpolate=False)
-    has_emb = bool((env.get("EMBEDDING_API_URL") or "").strip() and (env.get("EMBEDDING_API_KEY") or "").strip())
     return {
         "demo_mode": env.get("DEMO_MODE") != "0",
         "api_base_url": (env.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/"),
         "api_key": (env.get("DEEPSEEK_API_KEY") or "").strip(),
         "chat_model": (env.get("DEEPSEEK_MODEL") or "deepseek-chat").strip(),
         "vision_model": (env.get("DEEPSEEK_VISION_MODEL") or "deepseek-flash").strip(),
-        "embedding_provider": "openai_compat" if has_emb else "local_hash",
-        "embedding_api_url": (env.get("EMBEDDING_API_URL") or "").strip(),
+        "embedding_provider": "openai_compat",
+        "embedding_api_url": (env.get("EMBEDDING_API_URL") or "https://api.siliconflow.cn/v1/embeddings").strip(),
         "embedding_api_key": (env.get("EMBEDDING_API_KEY") or "").strip(),
         "embedding_model": (env.get("EMBEDDING_MODEL") or "BAAI/bge-m3").strip(),
         "rag_mode": "hybrid",
@@ -29,7 +28,7 @@ def _env_defaults():
         "rag_chunk_overlap": 60,
         "rag_kw_weight": 0.45,
         "rag_vec_weight": 0.55,
-        "rag_min_score": 0.14,
+        "rag_min_score": 0.25,
         "memory_window_turns": 6,
         "cross_session_memory": True,
         "tts_voice": "zh-CN-XiaoxiaoNeural",
@@ -63,16 +62,22 @@ def _mask_secret(secret):
 def get_public_settings():
     cfg = get_config()
     has_key = bool((cfg.get("api_key") or "").strip())
+    has_emb_cfg = bool(
+        (cfg.get("embedding_api_url") or "").strip()
+        and (cfg.get("embedding_api_key") or "").strip()
+        and (cfg.get("embedding_model") or "").strip()
+    )
     return {
         "demo_mode": not has_key,
         "api_base_url": cfg["api_base_url"],
         "api_key_masked": _mask_secret(cfg["api_key"]),
         "has_api_key": has_key,
         "chat_model": cfg["chat_model"],
-        "embedding_provider": cfg["embedding_provider"],
+        "embedding_provider": "openai_compat",
         "embedding_api_url": cfg["embedding_api_url"],
         "embedding_key_masked": _mask_secret(cfg["embedding_api_key"]),
-        "has_embedding_key": bool(cfg["embedding_api_key"]),
+        "has_embedding_key": bool((cfg.get("embedding_api_key") or "").strip()),
+        "has_embedding_config": has_emb_cfg,
         "embedding_model": cfg["embedding_model"],
         "rag_mode": cfg["rag_mode"],
         "rag_top_k": int(cfg["rag_top_k"]),
@@ -115,7 +120,9 @@ def update_settings(patch):
         cfg["embedding_provider"] = patch["embedding_provider"]
     if "embedding_api_url" in patch:
         cfg["embedding_api_url"] = str(patch["embedding_api_url"] or "").strip()
-    if "embedding_api_key" in patch and patch["embedding_api_key"] is not None:
+    if patch.get("clear_embedding_key"):
+        cfg["embedding_api_key"] = ""
+    elif "embedding_api_key" in patch and patch["embedding_api_key"] is not None:
         raw_ek = str(patch["embedding_api_key"]).strip()
         if "••••" not in raw_ek:
             cfg["embedding_api_key"] = raw_ek

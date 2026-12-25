@@ -661,13 +661,15 @@ export default function App() {
               onChangePalette={handleChangePalette}
               onChangeTheme={setTheme}
               onChangeGlassMode={setGlassMode}
-              onSettingsUpdated={(s, mems) => {
+              onSettingsUpdated={(s, mems, rag) => {
                 if (s) {
                   setSettings(s);
                   setIsDemo(Boolean(s.demo_mode));
                 }
                 if (mems) setMemories(mems);
+                if (rag) setRagStatus(rag);
               }}
+              onRagRebuilt={loadKnowledge}
               onClearMemories={async () => {
                 await api("/api/memories", { method: "DELETE" }).catch(() => {});
                 setMemories([]);

@@ -255,10 +255,121 @@ def ask_deepseek_stream(system, text, history=None, image_data_url=None):
                 continue
 
 
-def test_llm_connection():
-    """在设置面板点击「测试连接」时验证当前 Key 与模型是否可用。"""
+def _models_url(base_url):
+    base = (base_url or "https://api.deepseek.com").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/embeddings", "/models"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+    return f"{base}/models"
+
+
+def fetch_provider_models(api_base_url=None, api_key=None, kind="chat"):
+    """动态拉取 OpenAI 兼容服务商的可用模型列表（GET /models）。"""
     cfg = get_config()
-    if not (cfg.get("api_key") or "").strip():
+    if kind == "embedding":
+        base = (api_base_url or cfg.get("embedding_api_url") or "").strip()
+        key = (api_key or "").strip()
+        if not key or "••••" in key:
+            key = (cfg.get("embedding_api_key") or "").strip()
+    else:
+        base = (api_base_url or cfg.get("api_base_url") or "https://api.deepseek.com").strip()
+        key = (api_key or "").strip()
+        if not key or "••••" in key:
+            key = (cfg.get("api_key") or "").strip()
+
+    if not base:
+        raise ServiceError("请先选择服务商或填写 API 地址。")
+    if not key:
+        raise ServiceError("请先填入 API Key 再获取模型列表。")
+    if not key.isascii() or not key.isprintable() or " " in key:
+        raise ServiceError("API Key 格式有误（含空格或非英文字符）。")
+
+    url = _models_url(base)
+    try:
+        res = requests.get(
+            url,
+            headers={"Authorization": "Bearer " + key},
+            timeout=(8, 20),
+            allow_redirects=False,
+        )
+    except requests.Timeout:
+        raise ServiceError("获取模型列表超时，请检查网络或 API 地址。") from None
+    except requests.RequestException:
+        raise ServiceError("无法连接服务商接口，请检查 API 地址或网络。") from None
+
+    if res.status_code != 200:
+        errors = {
+            401: "API Key 无效，请核对后重试。",
+            403: "该 API Key 无权获取模型列表，可手动输入模型名称。",
+            404: "该服务商暂不支持自动拉取模型列表，请从推荐列表选择或手动输入。",
+        }
+        raise ServiceError(errors.get(res.status_code, f"获取模型列表失败（HTTP {res.status_code}）。"))
+
+    try:
+        payload = res.json()
+        raw_list = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(raw_list, list):
+            raise ValueError()
+        ids = []
+        for item in raw_list:
+            mid = item.get("id") if isinstance(item, dict) else str(item)
+            if isinstance(mid, str) and mid.strip():
+                ids.append(mid.strip())
+    except (ValueError, TypeError, AttributeError):
+        raise ServiceError("服务商返回的模型列表格式无法解析。") from None
+
+    ids = sorted(set(ids))
+    if not ids:
+        raise ServiceError("未获取到可用模型，请检查账户权限。")
+
+    if kind == "embedding":
+        emb_ids = [m for m in ids if any(k in m.lower() for k in ("embed", "bge", "m3", "gte", "text-embedding"))]
+        models = emb_ids if emb_ids else ids
+    else:
+        skip = ("embed", "rerank", "whisper", "tts", "moderation", "bge-", "dall-e", "flux", "stable-diffusion")
+        chat_ids = [m for m in ids if not any(k in m.lower() for k in skip)]
+        models = chat_ids if chat_ids else ids
+
+    return {"ok": True, "models": models[:120], "total": len(models)}
+
+
+def test_llm_connection(api_base_url=None, api_key=None, chat_model=None):
+    """在设置面板点击「测试连接」时验证当前 Key 与模型是否可用（支持未保存的表单直测）。"""
+    cfg = get_config()
+    key = (api_key or "").strip()
+    if not key or "••••" in key:
+        key = (cfg.get("api_key") or "").strip()
+    if not key:
         return {"ok": True, "message": "未配置 API Key，当前自动处于本地演示模式。"}
-    reply = ask_deepseek("你是一个连通性测试助手。", "请仅回复：连接正常", history=None)
-    return {"ok": True, "message": f"连接成功（{cfg['chat_model']}）：{reply[:40]}"}
+
+    base = (api_base_url or cfg.get("api_base_url") or "https://api.deepseek.com").strip().rstrip("/")
+    model = (chat_model or cfg.get("chat_model") or "deepseek-chat").strip()
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+
+    try:
+        res = _post_completion(
+            url,
+            key,
+            model,
+            [
+                {"role": "system", "content": "你是一个连通性测试助手。"},
+                {"role": "user", "content": "请仅回复：连接正常"},
+            ],
+        )
+    except requests.Timeout:
+        raise ServiceError("模型响应超时，请稍后重试。") from None
+    except requests.RequestException:
+        raise ServiceError("无法连接模型服务，请检查网络或 API 地址。") from None
+
+    if res.status_code != 200:
+        errors = {
+            401: "API Key 无效，请核对后重试。",
+            402: "模型账户余额不足，请检查额度。",
+            429: "请求过于频繁，请稍后再试。",
+        }
+        raise ServiceError(f"模型服务返回 {res.status_code}：{errors.get(res.status_code, '请检查模型名称或账户额度。')}")
+    try:
+        reply = str(res.json()["choices"][0]["message"]["content"]).strip()
+    except (KeyError, IndexError, ValueError, TypeError):
+        raise ServiceError("模型未返回有效文本。") from None
+    return {"ok": True, "message": f"连接成功（{model}）：{reply[:40]}"}
