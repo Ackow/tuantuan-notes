@@ -55,7 +55,12 @@ STOPWORDS = {
     "怎么", "什么", "如何", "一下", "帮我", "可以", "这个", "那个", "我的", "今天",
     "问题", "看看", "哪个", "哪一", "先做", "最合", "合适", "记录", "未搞", "搞定",
     "还有", "以及", "或者", "如果", "因为", "所以", "就是", "一个", "一些", "内容",
+    "结合", "总结", "这份", "引用", "进行", "通过", "使用",
 }
+
+ZH_STOP_CHARS = set(
+    "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严"
+)
 
 _chroma_client = None
 _chroma_collection = None
@@ -117,22 +122,34 @@ def _local_hash_embedding(text, dim=384):
     """零下载本地特征哈希向量（384 维 L2 归一化），免外部权重直接驱动 Chroma 余弦检索。"""
     vec = [0.0] * dim
     low = (text or "").lower()
-    tokens = tokenize(low)
-    # 补充 3-gram 提升长语块语义区分度
-    zh_chunks = re.findall(r"[\u4e00-\u9fff]{3,}", low)
+    en_words = re.findall(r"[a-z0-9_+#.-]{2,}", low)
+    zh_chunks = re.findall(r"[\u4e00-\u9fff]+", low)
+    counts = Counter()
+    weights = {}
+    for w in en_words:
+        k = "e:" + w
+        counts[k] += 1
+        weights[k] = 2.4
     for chunk in zh_chunks:
-        for i in range(len(chunk) - 2):
-            tokens.append(chunk[i : i + 3])
-    if not tokens:
+        for i in range(len(chunk) - 1):
+            bg = chunk[i : i + 2]
+            if bg not in STOPWORDS:
+                k = "b:" + bg
+                counts[k] += 1
+                weights[k] = 1.6
+        for ch in chunk:
+            if ch not in ZH_STOP_CHARS:
+                k = "c:" + ch
+                counts[k] += 1
+                weights[k] = 0.65
+    if not counts:
         vec[0] = 1.0
         return vec
-    counts = Counter(tokens)
     for tok, freq in counts.items():
         h = hashlib.sha256(tok.encode("utf-8")).digest()
         idx = int.from_bytes(h[:4], "little") % dim
         sign = 1.0 if (h[4] & 1) == 0 else -1.0
-        weight = 1.0 + math.log(1.0 + freq)
-        vec[idx] += sign * weight
+        vec[idx] += sign * weights[tok] * (1.0 + math.log(1.0 + freq))
     norm = math.sqrt(sum(v * v for v in vec)) or 1.0
     return [round(v / norm, 6) for v in vec]
 

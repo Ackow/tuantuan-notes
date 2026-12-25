@@ -193,7 +193,7 @@ def health():
     st = rag_status()
     return jsonify(
         ok=True,
-        demo=bool(cfg["demo_mode"]),
+        demo=is_demo_mode(),
         chat_model=cfg["chat_model"],
         vision_model=cfg["vision_model"],
         rag=st,
