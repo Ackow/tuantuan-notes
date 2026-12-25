@@ -28,7 +28,7 @@ def _env_defaults():
         "rag_chunk_overlap": 60,
         "rag_kw_weight": 0.45,
         "rag_vec_weight": 0.55,
-        "rag_min_score": 0.25,
+        "rag_min_score": 0.50,
         "memory_window_turns": 6,
         "cross_session_memory": True,
         "tts_voice": "zh-CN-XiaoxiaoNeural",

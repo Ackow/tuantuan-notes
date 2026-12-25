@@ -15,6 +15,7 @@ import {
   IconVolume,
 } from "../lib/icons.jsx";
 import { Button } from "./ui.jsx";
+import MarkdownText from "./MarkdownText.jsx";
 
 const MAX_ATTACH_BYTES = 2 * 1024 * 1024;
 const TEXT_EXTS = [".txt", ".md", ".markdown", ".csv", ".json", ".log"];
@@ -25,6 +26,9 @@ export default function ChatPanel({
   offline,
   isDemo,
   modelName,
+  resizing,
+  onStartResize,
+  onResetWidth,
   items,
   kbDocs,
   sessions,
@@ -147,6 +151,38 @@ export default function ChatPanel({
     onToast("支持图片（png/jpg/webp）或文本文件（txt/md/csv）");
   }
 
+  function handlePaste(e) {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    let file = null;
+    if (dt.files && dt.files.length > 0) {
+      file = dt.files[0];
+    } else if (dt.items && dt.items.length > 0) {
+      for (let i = 0; i < dt.items.length; i += 1) {
+        const item = dt.items[i];
+        if (item.kind === "file") {
+          file = item.getAsFile();
+          if (file) break;
+        }
+      }
+    }
+    if (file) {
+      e.preventDefault();
+      if (!file.name && file.type.startsWith("image/")) {
+        const ext = file.type.split("/")[1] || "png";
+        file = new File([file], `粘贴图片.${ext}`, { type: file.type });
+      }
+      handleFilePicked(file);
+    }
+  }
+
+  function handleDrop(e) {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    handleFilePicked(file);
+  }
+
   async function submit(customPrompt = null) {
     const text = (customPrompt !== null ? customPrompt : inputText).trim();
     if (!text && !attachedImage && !attachedFile) {
@@ -178,6 +214,12 @@ export default function ChatPanel({
 
   return (
     <aside className={`chat-panel${mobileOpen ? " mobile-open" : ""}`} aria-label="团团搭子">
+      <div
+        className={`chat-resizer${resizing ? " dragging" : ""}`}
+        title="拖拽调整宽度（双击恢复默认）"
+        onMouseDown={onStartResize}
+        onDoubleClick={onResetWidth}
+      />
       <header className="chat-header drag-region">
         <div className="chat-brand no-drag">
           <img src="/static/img/logo_squircle.png" alt="团团搭子" className="chat-avatar" draggable={false} />
@@ -307,20 +349,7 @@ export default function ChatPanel({
               </div>
 
               <div className="bubble-ai">
-                <div className="ai-text">
-                  {String(msg.text || "")
-                    .split("\n")
-                    .map((line, i, arr) =>
-                      /^0\d\s+/.test(line.trim()) ? (
-                        <span key={i} className="ai-section-line">{line}</span>
-                      ) : (
-                        <React.Fragment key={i}>
-                          {line}
-                          {i < arr.length - 1 ? "\n" : ""}
-                        </React.Fragment>
-                      )
-                    )}
-                </div>
+                <MarkdownText text={msg.text} className="ai-text" />
 
                 {msg.kbHits?.length > 0 && (
                   <div className="ai-kb-hits">
@@ -356,8 +385,8 @@ export default function ChatPanel({
                 )}
               </div>
 
-              {/* 气泡外正下方：纯图标复制 / 朗读 */}
-              {!msg.streaming && msg.text && msg.text !== "团团正在整理思路…" && (
+              {/* 气泡外正下方：纯图标复制 / 朗读（静态招呼不显示） */}
+              {!msg.welcome && !msg.streaming && msg.text && msg.text !== "团团正在整理思路…" && (
                 <div className="ai-msg-tools">
                   <button
                     type="button"
@@ -447,68 +476,75 @@ export default function ChatPanel({
           </div>
         )}
 
-        {hasAttachments && (
-          <div className="attach-bar">
-            {Array.from(refItemIds).map((id) => {
-              const it = items.find((x) => x.id === id);
-              if (!it) return null;
-              return (
-                <span key={`ri-${id}`} className="attach-chip">
-                  <span className="attach-chip-name">@{it.title}</span>
-                  <button type="button" className="attach-chip-close" onClick={() => onToggleRefItem(id)}>
+        <div
+          className="composer-box"
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+          }}
+          onDrop={handleDrop}
+        >
+          {hasAttachments && (
+            <div className="attach-bar">
+              {Array.from(refItemIds).map((id) => {
+                const it = items.find((x) => x.id === id);
+                if (!it) return null;
+                return (
+                  <span key={`ri-${id}`} className="attach-chip">
+                    <span className="attach-chip-name">@{it.title}</span>
+                    <button type="button" className="attach-chip-close" onClick={() => onToggleRefItem(id)}>
+                      <IconClose size={12} />
+                    </button>
+                  </span>
+                );
+              })}
+              {Array.from(refKbIds).map((id) => {
+                const doc = kbDocs.find((x) => x.id === id);
+                if (!doc) return null;
+                return (
+                  <span key={`rk-${id}`} className="attach-chip">
+                    <span className="attach-chip-name">@{doc.title}</span>
+                    <button type="button" className="attach-chip-close" onClick={() => onToggleRefKb(id)}>
+                      <IconClose size={12} />
+                    </button>
+                  </span>
+                );
+              })}
+              {attachedFile && (
+                <span className="attach-chip">
+                  <span className="attach-chip-name">{attachedFile.name}</span>
+                  <button
+                    type="button"
+                    className="attach-chip-action"
+                    onClick={() => onSaveAttachmentToKb(attachedFile)}
+                  >
+                    存知识库
+                  </button>
+                  <button type="button" className="attach-chip-close" onClick={() => setAttachedFile(null)}>
                     <IconClose size={12} />
                   </button>
                 </span>
-              );
-            })}
-            {Array.from(refKbIds).map((id) => {
-              const doc = kbDocs.find((x) => x.id === id);
-              if (!doc) return null;
-              return (
-                <span key={`rk-${id}`} className="attach-chip">
-                  <span className="attach-chip-name">@{doc.title}</span>
-                  <button type="button" className="attach-chip-close" onClick={() => onToggleRefKb(id)}>
+              )}
+              {attachedImage && (
+                <span className="attach-chip">
+                  <img src={attachedImage.dataUrl} alt="" draggable={false} />
+                  <span className="attach-chip-name">{attachedImage.name}</span>
+                  <button type="button" className="attach-chip-close" onClick={() => setAttachedImage(null)}>
                     <IconClose size={12} />
                   </button>
                 </span>
-              );
-            })}
-            {attachedFile && (
-              <span className="attach-chip">
-                <span className="attach-chip-name">{attachedFile.name}</span>
-                <button
-                  type="button"
-                  className="attach-chip-action"
-                  onClick={() => onSaveAttachmentToKb(attachedFile)}
-                >
-                  存知识库
-                </button>
-                <button type="button" className="attach-chip-close" onClick={() => setAttachedFile(null)}>
-                  <IconClose size={12} />
-                </button>
-              </span>
-            )}
-            {attachedImage && (
-              <span className="attach-chip">
-                <img src={attachedImage.dataUrl} alt="" draggable={false} />
-                <span className="attach-chip-name">{attachedImage.name}</span>
-                <button type="button" className="attach-chip-close" onClick={() => setAttachedImage(null)}>
-                  <IconClose size={12} />
-                </button>
-              </span>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          )}
 
-        <div className="composer-box">
           <textarea
             ref={chatInputRef}
             className="composer-input"
             rows={2}
-            placeholder="让团团帮你拆步骤、助记、出题，或传文件/图片问它…"
+            placeholder="让团团帮你拆步骤、助记、出题，或粘贴/拖入图片与文件…"
             maxLength={2000}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();

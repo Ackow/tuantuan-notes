@@ -97,10 +97,20 @@ def init_db():
                 category TEXT NOT NULL DEFAULT 'todo',
                 title TEXT NOT NULL,
                 detail TEXT NOT NULL DEFAULT '',
+                due_at TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                tags TEXT NOT NULL DEFAULT '',
                 is_done INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )"""
         )
+        item_cols = [r[1] for r in db.execute("PRAGMA table_info(items)").fetchall()]
+        if "due_at" not in item_cols:
+            db.execute("ALTER TABLE items ADD COLUMN due_at TEXT NOT NULL DEFAULT ''")
+        if "priority" not in item_cols:
+            db.execute("ALTER TABLE items ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+        if "tags" not in item_cols:
+            db.execute("ALTER TABLE items ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
         db.execute(
             """CREATE TABLE IF NOT EXISTS chat_sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,6 +132,12 @@ def init_db():
         cols = [r[1] for r in db.execute("PRAGMA table_info(messages)").fetchall()]
         if "session_id" not in cols:
             db.execute("ALTER TABLE messages ADD COLUMN session_id INTEGER NOT NULL DEFAULT 1")
+        if "actions_json" not in cols:
+            db.execute("ALTER TABLE messages ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+        if "kb_hits_json" not in cols:
+            db.execute("ALTER TABLE messages ADD COLUMN kb_hits_json TEXT NOT NULL DEFAULT '[]'")
+        if "image_data_url" not in cols:
+            db.execute("ALTER TABLE messages ADD COLUMN image_data_url TEXT NOT NULL DEFAULT ''")
         count = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
         if count == 0:
             base = datetime.now()
@@ -160,7 +176,30 @@ def row_to_item(row):
         "detail": row[3],
         "is_done": int(row[4]),
         "created_at": row[5],
+        "due_at": row[6] or "",
+        "priority": row[7] or "normal",
+        "tags": row[8] or "",
     }
+
+
+def _clean_due_at(raw):
+    s = str(raw or "").strip().replace("T", " ")
+    return s[:16]
+
+
+def _clean_priority(raw):
+    p = str(raw or "normal").strip().lower()
+    return p if p in ("low", "normal", "high") else "normal"
+
+
+def _clean_tags(raw):
+    if isinstance(raw, list):
+        parts = [str(x).strip() for x in raw if str(x).strip()]
+    else:
+        s = str(raw or "").replace("，", ",").replace("、", ",")
+        parts = [p.strip() for chunk in s.split(",") for p in chunk.split() if p.strip()]
+    dedup = list(dict.fromkeys(p[:16] for p in parts))[:5]
+    return ",".join(dedup)
 
 
 @app.after_request
@@ -216,7 +255,7 @@ def list_items():
     done_arg = (request.args.get("is_done") or "").strip()
     kw = (request.args.get("q") or "").strip()
 
-    sql = "SELECT id, category, title, detail, is_done, created_at FROM items WHERE 1=1"
+    sql = "SELECT id, category, title, detail, is_done, created_at, due_at, priority, tags FROM items WHERE 1=1"
     params = []
     if category and category != "all":
         sql += " AND category = ?"
@@ -225,9 +264,9 @@ def list_items():
         sql += " AND is_done = ?"
         params.append(int(done_arg))
     if kw:
-        sql += " AND (title LIKE ? OR detail LIKE ?)"
+        sql += " AND (title LIKE ? OR detail LIKE ? OR tags LIKE ?)"
         like = f"%{kw}%"
-        params.extend([like, like])
+        params.extend([like, like, like])
 
     sql += " ORDER BY is_done ASC, id ASC"
     with closing(sqlite3.connect(DB)) as db:
@@ -265,19 +304,22 @@ def create_item():
                 continue
             cat = str(entry.get("category") or "todo").strip()[:24] or "todo"
             detail = str(entry.get("detail") or "").strip()[:1200]
-            cleaned.append((cat, title[:120], detail))
+            due_at = _clean_due_at(entry.get("due_at"))
+            priority = _clean_priority(entry.get("priority"))
+            tags = _clean_tags(entry.get("tags"))
+            cleaned.append((cat, title[:120], detail, due_at, priority, tags))
         if not cleaned:
             return jsonify(error="没有可保存的有效内容。"), 400
         ts = now_str()
         created = []
         with closing(sqlite3.connect(DB)) as db, db:
-            for cat, title, detail in cleaned:
+            for cat, title, detail, due_at, priority, tags in cleaned:
                 cur = db.execute(
-                    "INSERT INTO items(category, title, detail, is_done, created_at) VALUES (?, ?, ?, 0, ?)",
-                    (cat, title, detail, ts),
+                    "INSERT INTO items(category, title, detail, due_at, priority, tags, is_done, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                    (cat, title, detail, due_at, priority, tags, ts),
                 )
                 row = db.execute(
-                    "SELECT id, category, title, detail, is_done, created_at FROM items WHERE id = ?",
+                    "SELECT id, category, title, detail, is_done, created_at, due_at, priority, tags FROM items WHERE id = ?",
                     (cur.lastrowid,),
                 ).fetchone()
                 created.append(row_to_item(row))
@@ -294,15 +336,18 @@ def create_item():
     detail = str(data.get("detail") or "").strip()
     if len(detail) > 1200:
         return jsonify(error="补充详情请控制在 1200 字以内。"), 400
+    due_at = _clean_due_at(data.get("due_at"))
+    priority = _clean_priority(data.get("priority"))
+    tags = _clean_tags(data.get("tags"))
 
     ts = now_str()
     with closing(sqlite3.connect(DB)) as db, db:
         cur = db.execute(
-            "INSERT INTO items(category, title, detail, is_done, created_at) VALUES (?, ?, ?, 0, ?)",
-            (category, title, detail, ts),
+            "INSERT INTO items(category, title, detail, due_at, priority, tags, is_done, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+            (category, title, detail, due_at, priority, tags, ts),
         )
         row = db.execute(
-            "SELECT id, category, title, detail, is_done, created_at FROM items WHERE id = ?",
+            "SELECT id, category, title, detail, is_done, created_at, due_at, priority, tags FROM items WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
     return jsonify(item=row_to_item(row)), 201
@@ -316,13 +361,14 @@ def update_item(item_id):
     data = request.get_json(silent=True) or {}
     with closing(sqlite3.connect(DB)) as db, db:
         existing = db.execute(
-            "SELECT id, category, title, detail, is_done, created_at FROM items WHERE id = ?",
+            "SELECT id, category, title, detail, is_done, created_at, due_at, priority, tags FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
         if not existing:
             return jsonify(error="未找到这条记录。"), 404
 
         category, title, detail, is_done = existing[1], existing[2], existing[3], existing[4]
+        due_at, priority, tags = existing[6] or "", existing[7] or "normal", existing[8] or ""
 
         if "category" in data:
             c = str(data.get("category") or "").strip()[:24]
@@ -340,15 +386,21 @@ def update_item(item_id):
             if len(d) > 1200:
                 return jsonify(error="补充详情请控制在 1200 字以内。"), 400
             detail = d
+        if "due_at" in data:
+            due_at = _clean_due_at(data.get("due_at"))
+        if "priority" in data:
+            priority = _clean_priority(data.get("priority"))
+        if "tags" in data:
+            tags = _clean_tags(data.get("tags"))
         if "is_done" in data:
             is_done = 1 if bool(data.get("is_done")) else 0
 
         db.execute(
-            "UPDATE items SET category = ?, title = ?, detail = ?, is_done = ? WHERE id = ?",
-            (category, title, detail, is_done, item_id),
+            "UPDATE items SET category = ?, title = ?, detail = ?, due_at = ?, priority = ?, tags = ?, is_done = ? WHERE id = ?",
+            (category, title, detail, due_at, priority, tags, is_done, item_id),
         )
         updated = db.execute(
-            "SELECT id, category, title, detail, is_done, created_at FROM items WHERE id = ?",
+            "SELECT id, category, title, detail, is_done, created_at, due_at, priority, tags FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
     return jsonify(item=row_to_item(updated))
@@ -573,13 +625,31 @@ def ai_history():
             return jsonify(session_id=None, records=[])
 
         rows = db.execute(
-            "SELECT id, question, reply, demo, created_at FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT 40",
+            "SELECT id, question, reply, demo, created_at, actions_json, kb_hits_json, image_data_url FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT 40",
             (sid,),
         ).fetchall()
-    records = [
-        {"id": r[0], "question": r[1], "reply": r[2], "demo": bool(r[3]), "created_at": r[4]}
-        for r in rows
-    ]
+    records = []
+    for r in rows:
+        try:
+            acts = json.loads(r[5]) if r[5] else []
+        except ValueError:
+            acts = []
+        try:
+            hits = json.loads(r[6]) if r[6] else []
+        except ValueError:
+            hits = []
+        records.append(
+            {
+                "id": r[0],
+                "question": r[1],
+                "reply": r[2],
+                "demo": bool(r[3]),
+                "created_at": r[4],
+                "actions": acts if isinstance(acts, list) else [],
+                "kb_hits": hits if isinstance(hits, list) else [],
+                "image_data_url": r[7] or "",
+            }
+        )
     return jsonify(session_id=sid, records=records)
 
 
@@ -647,7 +717,8 @@ def ai_assist():
         return jsonify(error=str(exc)), 502
 
     ts = now_str()
-    saved_q = text + (" [图片]" if result["vision_used"] else "") + (f" [附件:{attached_name}]" if attached_name else "")
+    saved_img = image_data_url if (isinstance(image_data_url, str) and image_data_url.startswith("data:image/")) else ""
+    saved_q = text + (f" [附件:{attached_name}]" if attached_name else "")
     with closing(sqlite3.connect(DB)) as db, db:
         if session_id is None:
             cur = db.execute(
@@ -666,8 +737,17 @@ def ai_assist():
             else:
                 db.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (ts, session_id))
         db.execute(
-            "INSERT INTO messages(session_id, question, reply, demo, created_at) VALUES (?, ?, ?, ?, ?)",
-            (session_id, saved_q[:400], result["reply"], int(result["demo"]), ts),
+            "INSERT INTO messages(session_id, question, reply, demo, created_at, actions_json, kb_hits_json, image_data_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                saved_q[:400],
+                result["reply"],
+                int(result["demo"]),
+                ts,
+                json.dumps(result.get("actions") or [], ensure_ascii=False),
+                json.dumps(result.get("kb_hits") or [], ensure_ascii=False),
+                saved_img,
+            ),
         )
     maybe_record_cross_memory(session_id, text, result["reply"])
     result["session_id"] = session_id
@@ -720,11 +800,8 @@ def ai_assist_stream():
                 payload = item["data"]
                 if ev == "final":
                     ts = now_str()
-                    saved_q = (
-                        text
-                        + (" [图片]" if payload.get("vision_used") else "")
-                        + (f" [附件:{attached_name}]" if attached_name else "")
-                    )
+                    saved_img = image_data_url if (isinstance(image_data_url, str) and image_data_url.startswith("data:image/")) else ""
+                    saved_q = text + (f" [附件:{attached_name}]" if attached_name else "")
                     with closing(sqlite3.connect(DB)) as db, db:
                         if session_id is None:
                             cur = db.execute(
@@ -743,8 +820,17 @@ def ai_assist_stream():
                             else:
                                 db.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (ts, session_id))
                         db.execute(
-                            "INSERT INTO messages(session_id, question, reply, demo, created_at) VALUES (?, ?, ?, ?, ?)",
-                            (session_id, saved_q[:400], payload["reply"], int(payload["demo"]), ts),
+                            "INSERT INTO messages(session_id, question, reply, demo, created_at, actions_json, kb_hits_json, image_data_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                session_id,
+                                saved_q[:400],
+                                payload["reply"],
+                                int(payload["demo"]),
+                                ts,
+                                json.dumps(payload.get("actions") or [], ensure_ascii=False),
+                                json.dumps(payload.get("kb_hits") or [], ensure_ascii=False),
+                                saved_img,
+                            ),
                         )
                     maybe_record_cross_memory(session_id, text, payload["reply"])
                     payload["session_id"] = session_id

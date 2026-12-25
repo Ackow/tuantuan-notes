@@ -13,6 +13,7 @@ import {
   IconVolume,
 } from "../lib/icons.jsx";
 import { Button, ViewHeader } from "./ui.jsx";
+import MarkdownText from "./MarkdownText.jsx";
 
 export default function NotesView({
   items,
@@ -125,7 +126,14 @@ export default function NotesView({
           </div>
         ) : (
           items.map((item) => {
-            const due = item.category === "todo" && !item.is_done ? extractDueTag(item.title) : "";
+            const rawDue = (item.due_at || "").trim();
+            const due = !item.is_done
+              ? (rawDue ? shortTime(rawDue) : (item.category === "todo" ? extractDueTag(item.title) : ""))
+              : "";
+            const isOverdue = Boolean(
+              rawDue && !item.is_done && new Date(rawDue.replace(" ", "T")).getTime() < Date.now()
+            );
+            const itemTags = (item.tags || "").split(",").map((t) => t.trim()).filter(Boolean).slice(0, 3);
             const enText = item.category === "note" ? extractEnglishText(item) : "";
             const isOpen = expandedReviews.has(item.id);
             const isSpeaking = speakingKey === `item-${item.id}`;
@@ -152,15 +160,19 @@ export default function NotesView({
                       <div className="card-title">{item.title}</div>
                       {item.category !== "review" && item.detail && (
                         <div className={`card-detail${item.category === "note" && enText ? " is-quote" : ""}`}>
-                          {item.detail}
+                          <MarkdownText text={item.detail} />
                         </div>
                       )}
                     </div>
                   </div>
 
                   <div className="card-right-action">
+                    {item.category === "todo" && item.priority === "high" && !item.is_done && (
+                      <span className="priority-badge high">高优先</span>
+                    )}
+
                     {due && (
-                      <span className="deadline-pill">
+                      <span className={`deadline-pill${isOverdue ? " overdue" : ""}`}>
                         <IconClock />
                         <span>{due}</span>
                       </span>
@@ -193,7 +205,7 @@ export default function NotesView({
 
                 {item.category === "review" && item.detail && isOpen && (
                   <div className="review-tray">
-                    <div>{item.detail}</div>
+                    <MarkdownText text={item.detail} />
                     <div className="review-tray-foot">
                       <button
                         type="button"
@@ -212,6 +224,9 @@ export default function NotesView({
                     <span className={`meta-cat ${item.category}`}>{CAT_LABELS[item.category] || item.category}</span>
                     <span>·</span>
                     <span className="tabular">{shortTime(item.created_at)}</span>
+                    {itemTags.map((tag) => (
+                      <span key={tag} className="item-tag-pill">#{tag}</span>
+                    ))}
                     {item.is_done ? (
                       <span className="done-badge">{item.category === "todo" ? "已完成" : "已归档"}</span>
                     ) : null}

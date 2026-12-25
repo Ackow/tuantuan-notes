@@ -1,7 +1,10 @@
 """团团笔记 AI 搭子服务：整合上下文记忆、Chroma 双轨 RAG 召回、@引用、附件读取与 DeepSeek 识图。"""
 import json
 import re
+import sqlite3
 import time
+from contextlib import closing
+from datetime import datetime
 
 from services.client import (
     ServiceError,
@@ -13,15 +16,74 @@ from services.client import (
     get_pending_items,
     is_demo_mode,
 )
+from services.config_store import DB
 from services.memory_service import get_cross_session_context, get_session_memory_context
 from services.rag_service import get_documents_by_ids, search_dual_track
 
 SYSTEM_BASE = (
     "你是个人学习助手「团团笔记」里的学习搭子团团。"
-    "回答要求：平实、克制、结构清晰，分段时用「01 / 02」标出重点，不讲客套空话，不用夸张感叹号。"
+    "回答要求：平实、克制、结构清晰，不讲客套空话，不用夸张感叹号。"
+    "如果用户只是日常打招呼或简单寒暄（如「你好」「在吗」「哈喽」），直接简短自然地回应即可，绝对不要主动把用户的待办、错题或知识库清单全盘列出来；"
+    "只有当用户明确询问待办、笔记、复盘、知识库或主动引用了内容时，再结合上下文小纸条作答，并在需要分段时用「01 / 02」标出重点。"
     "不要在正文中重复罗列「命中了某某知识库文件」，参考来源会由界面底部卡片单独展示。"
     "拆步骤时控制在 3 条以内；助记生词时给 1 个生活化短例句；出变式题时先只出题不直接剧透答案。"
+    "【真实写入能力】当用户明确要求「加入错题集 / 写入复盘 / 记成待办 / 帮我记一条 / 存入摘录」时，"
+    "你必须在回复最后附带隐藏指令块（可多个），严格使用如下格式："
+    "<save_item>{\"category\":\"review|todo|note\",\"title\":\"完整原题题干或简洁标题（60字内）\",\"detail\":\"用清晰 Markdown（换行、列表、加粗）写答案、解题步骤与易错点\",\"due_at\":\"YYYY-MM-DD HH:MM 或空字符串\",\"priority\":\"normal|high|low\",\"tags\":\"标签用逗号分隔，无则空\"}</save_item>。"
+    "重要规则：如果是识图解题或错题加入复盘，title 必须是识别出的【原题题干】（例如「当 x→∞ 时，函数 f(x) = 3x² - 5x + 2 的极限是？」），绝对禁止把用户的口语指令（「这题我不会做，教我然后加入错题集」）当作 title；"
+    "detail 只写干货解析（保留换行与 Markdown 格式），不要夹带「已加入错题集」或同类练习题等聊天话术。"
+    "系统会自动解析该标签并真实写入本地数据库；只有输出了该标签才能在正文中说「已帮你写入」，如果用户没有要求保存则不要输出该标签。"
 )
+
+_SAVE_ITEM_RE = re.compile(r"<save_item>\s*(\{.*?\})\s*</save_item>", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_and_save_items(raw_text):
+    """解析回复末尾的 <save_item>{...}</save_item> 并真实写入 SQLite items 表，返回 (干净正文, saved_items)。"""
+    text = raw_text or ""
+    matches = _SAVE_ITEM_RE.findall(text)
+    saved = []
+    if matches and DB.is_file():
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with closing(sqlite3.connect(DB)) as db, db:
+            for block in matches[:5]:
+                try:
+                    obj = json.loads(block)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                title = str(obj.get("title") or "").strip()[:120]
+                if not title:
+                    continue
+                cat = str(obj.get("category") or "review").strip()
+                if cat not in ("todo", "note", "review"):
+                    cat = "review"
+                detail = str(obj.get("detail") or "").strip()[:1200]
+                due_at = str(obj.get("due_at") or "").strip().replace("T", " ")[:16]
+                priority = str(obj.get("priority") or "normal").strip().lower()
+                if priority not in ("low", "normal", "high"):
+                    priority = "normal"
+                raw_tags = str(obj.get("tags") or "").replace("，", ",").replace("、", ",")
+                tags = ",".join(dict.fromkeys(p.strip()[:16] for c in raw_tags.split(",") for p in c.split() if p.strip()))
+                cur = db.execute(
+                    "INSERT INTO items(category, title, detail, due_at, priority, tags, is_done, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                    (cat, title, detail, due_at, priority, tags, ts),
+                )
+                saved.append({"id": cur.lastrowid, "category": cat, "title": title, "due_at": due_at})
+    clean = _SAVE_ITEM_RE.sub("", text).strip()
+    return clean, saved
+
+_GREETING_RE = re.compile(
+    r"^(?:你好|您好|你好呀|你好啊|哈喽|嗨|在吗|在不在|早|早安|早上好|中午好|下午好|晚上好|团团|团团你好|hi|hello|hey)[!！?？。.~～\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_casual_greeting(text, ref_item_ids=None, ref_kb_ids=None, attached_text="", has_image=False):
+    if ref_item_ids or ref_kb_ids or (attached_text or "").strip() or has_image:
+        return False
+    return bool(_GREETING_RE.match((text or "").strip()))
 
 SPLIT_SYSTEM = (
     "你是笔记整理助手。请把用户输入的零散通知或长段文字拆解为 1 到 4 条简洁记录。"
@@ -92,11 +154,20 @@ def split_into_items(raw_text):
 def _build_actions(text, reply, has_image, attached_name):
     actions = []
     if has_image:
+        # 优先从回复中提取原题行，避免把「这题我不会做」当成错题标题
+        title_guess = ""
+        for line in (reply or "").splitlines():
+            clean_l = re.sub(r"^[#*\-\s]+", "", line).strip()
+            if clean_l.startswith(("原题", "题目")):
+                title_guess = re.sub(r"^(?:原题|题目)[：:\s]*", "", clean_l).strip()
+                break
+        if not title_guess:
+            title_guess = (text or "图片识题整理").strip()
         actions.append(
             {
                 "label": "存入复盘卡",
                 "type": "save_item",
-                "payload": {"category": "review", "title": (text or "图片识题整理")[:40], "detail": reply[:600]},
+                "payload": {"category": "review", "title": title_guess[:80], "detail": (reply or "")[:1200]},
             }
         )
         actions.append(
@@ -146,6 +217,9 @@ def _build_actions(text, reply, has_image, attached_name):
 
 def _demo_assist_reply(text, items, rag_hits, use_context, attached_name, attached_text, has_image):
     """本地演示回复：正文保持干净自然，绝不夹带「命中了某某知识库」调试括号。"""
+    if _is_casual_greeting(text, attached_text=attached_text, has_image=has_image):
+        return "你好，我是团团。有什么想梳理的待办、错题或资料，直接发给我即可。"
+
     if has_image:
         return (
             "已收到你上传的图片，整理要点如下：\n\n"
@@ -273,6 +347,8 @@ def _generate_followups_with_llm(question, answer):
 
 def _demo_followups(question, answer, has_image, attached_title):
     q = (question or "").strip()
+    if _is_casual_greeting(q, attached_text=attached_title, has_image=has_image):
+        return ["帮我看看今天未搞定的记录", "挑一条复盘题考考我"]
     if has_image:
         return ["按这道题再出一道变式题", "帮我总结这类题的避坑口诀"]
     if attached_title:
@@ -286,11 +362,13 @@ def _demo_followups(question, answer, has_image, attached_title):
     return ["把刚才的建议拆成 3 个起步动作", "基于这个主题出 1 道自测题"]
 
 
-def _combine_actions(question, answer, has_image, attached_title, followups):
+def _combine_actions(question, answer, has_image, attached_title, followups, already_saved=False):
     actions = []
-    # 先保留实用入库动作
+    # 先保留实用入库动作（若已自动落库则跳过重复的「存入复盘卡」按钮）
     base_actions = _build_actions(question, answer, has_image, attached_title)
     for act in base_actions:
+        if act.get("type") == "save_item" and already_saved:
+            continue
         if act.get("type") in ("save_item", "save_kb"):
             actions.append(act)
     # 追问芯片全部使用动态生成结果
@@ -312,10 +390,11 @@ def assist_reply(
     has_image = bool(image_data_url and isinstance(image_data_url, str) and image_data_url.startswith("data:image/"))
     attached_clean = (attached_text or "").strip()[:6000]
     attached_title = (attached_name or "").strip()[:80]
+    casual = _is_casual_greeting(text, ref_item_ids, ref_kb_ids, attached_clean, has_image)
 
-    # 1. 记录上下文（优先 @引用，其次未搞定记录）
+    # 1. 记录上下文（优先 @引用；日常寒暄不主动灌入待办清单）
     explicit_items = get_items_by_ids(ref_item_ids)
-    pending_items = get_pending_items(limit=6) if use_context else []
+    pending_items = get_pending_items(limit=6) if (use_context and not casual) else []
     merged_items = list(explicit_items)
     seen_item_ids = {it["id"] for it in merged_items}
     for it in pending_items:
@@ -341,7 +420,7 @@ def assist_reply(
     ]
     seen_doc_ids = {d["id"] for d in explicit_docs}
 
-    if use_context and text:
+    if use_context and text and not casual and not has_image:
         for hit in search_dual_track(text):
             if hit["doc_id"] not in seen_doc_ids:
                 rag_hits.append(hit)
@@ -363,7 +442,7 @@ def assist_reply(
         "window_size": 6,
         "compressed_count": 0,
     }
-    cross_ctx = get_cross_session_context(current_session_id=session_id) if use_context else {
+    cross_ctx = get_cross_session_context(current_session_id=session_id) if (use_context and not casual) else {
         "enabled": False,
         "text": "",
         "count": 0,
@@ -432,13 +511,15 @@ def assist_reply(
             "actions": [],
         }
 
-    followups = _generate_followups_with_llm(text, answer) or _demo_followups(text, answer, has_image, attached_title)
-    actions = _combine_actions(text, answer, has_image, attached_title, followups)
+    clean_answer, saved_items = _extract_and_save_items(answer)
+    followups = _generate_followups_with_llm(text, clean_answer) or _demo_followups(text, clean_answer, has_image, attached_title)
+    actions = _combine_actions(text, clean_answer, has_image, attached_title, followups, already_saved=bool(saved_items))
     return {
-        "reply": answer,
+        "reply": clean_answer,
         "demo": False,
         "vision_used": has_image,
         "kb_hits": public_hits,
+        "saved_items": saved_items,
         "context_count": len(merged_items),
         "context_slip": slip,
         "memory_meta": memory_meta,
@@ -460,9 +541,10 @@ def assist_reply_stream(
     has_image = bool(image_data_url and isinstance(image_data_url, str) and image_data_url.startswith("data:image/"))
     attached_clean = (attached_text or "").strip()[:4000]
     attached_title = (attached_name or "").strip()[:80]
+    casual = _is_casual_greeting(text, ref_item_ids, ref_kb_ids, attached_clean, has_image)
 
     explicit_items = get_items_by_ids(ref_item_ids)
-    pending_items = get_pending_items(limit=6) if use_context else []
+    pending_items = get_pending_items(limit=6) if (use_context and not casual) else []
     merged_items = []
     seen_item_ids = set()
     for it in explicit_items + pending_items:
@@ -487,7 +569,7 @@ def assist_reply_stream(
     ]
     seen_doc_ids = {d["id"] for d in explicit_docs}
 
-    if use_context and text:
+    if use_context and text and not casual and not has_image:
         for hit in search_dual_track(text):
             if hit["doc_id"] not in seen_doc_ids:
                 rag_hits.append(hit)
@@ -509,7 +591,7 @@ def assist_reply_stream(
         "window_size": 6,
         "compressed_count": 0,
     }
-    cross_ctx = get_cross_session_context(current_session_id=session_id) if use_context else {
+    cross_ctx = get_cross_session_context(current_session_id=session_id) if (use_context and not casual) else {
         "enabled": False,
         "text": "",
         "count": 0,
@@ -573,10 +655,33 @@ def assist_reply_stream(
     history = mem_ctx["recent_history"] if use_context else None
 
     chunks = []
+    in_hidden_tag = False
+    pending_buf = ""
     try:
         for piece in ask_deepseek_stream(system, text, history=history, image_data_url=image_data_url if has_image else None):
             chunks.append(piece)
-            yield {"event": "delta", "data": {"text": piece}}
+            if in_hidden_tag:
+                continue
+            pending_buf += piece
+            tag_idx = pending_buf.find("<save_item")
+            if tag_idx != -1:
+                if tag_idx > 0:
+                    yield {"event": "delta", "data": {"text": pending_buf[:tag_idx]}}
+                pending_buf = ""
+                in_hidden_tag = True
+                continue
+            # 保留末尾可能是不完整的 "<save_item" 前缀
+            hold = 0
+            for k in range(min(len(pending_buf), 10), 0, -1):
+                if "<save_item".startswith(pending_buf[-k:]):
+                    hold = k
+                    break
+            emit_len = len(pending_buf) - hold
+            if emit_len > 0:
+                yield {"event": "delta", "data": {"text": pending_buf[:emit_len]}}
+                pending_buf = pending_buf[emit_len:]
+        if pending_buf and not in_hidden_tag:
+            yield {"event": "delta", "data": {"text": pending_buf}}
     except VisionUnsupportedError as exc:
         msg = str(exc)
         yield {"event": "delta", "data": {"text": msg}}
@@ -587,17 +692,19 @@ def assist_reply_stream(
                 "demo": False,
                 "vision_used": False,
                 "kb_hits": public_hits,
+                "saved_items": [],
                 "memory_meta": memory_meta,
                 "actions": [],
             },
         }
         return
 
-    answer = "".join(chunks).strip()
-    if not answer:
+    raw_answer = "".join(chunks).strip()
+    if not raw_answer:
         raise ServiceError("模型未返回有效文本，请稍后重试。")
+    answer, saved_items = _extract_and_save_items(raw_answer)
     followups = _generate_followups_with_llm(text, answer) or _demo_followups(text, answer, has_image, attached_title)
-    actions = _combine_actions(text, answer, has_image, attached_title, followups)
+    actions = _combine_actions(text, answer, has_image, attached_title, followups, already_saved=bool(saved_items))
     yield {
         "event": "final",
         "data": {
@@ -605,6 +712,7 @@ def assist_reply_stream(
             "demo": False,
             "vision_used": has_image,
             "kb_hits": public_hits,
+            "saved_items": saved_items,
             "memory_meta": memory_meta,
             "actions": actions,
         },

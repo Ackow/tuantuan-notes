@@ -3,9 +3,41 @@ import { CAT_LABELS, api } from "../lib/api.js";
 import { IconSplit } from "../lib/icons.jsx";
 import { Button, Modal } from "./ui.jsx";
 
+function toLocalInputValue(dueStr) {
+  const s = (dueStr || "").trim().replace(" ", "T");
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) ? s.slice(0, 16) : "";
+}
+
+function quickDueValue(kind) {
+  const now = new Date();
+  const d = new Date(now);
+  if (kind === "today") {
+    d.setHours(18, 0, 0, 0);
+    if (d <= now) d.setHours(21, 0, 0, 0);
+  } else if (kind === "tomorrow") {
+    d.setDate(d.getDate() + 1);
+    d.setHours(10, 0, 0, 0);
+  } else if (kind === "friday") {
+    const diff = (5 - d.getDay() + 7) % 7 || 7;
+    d.setDate(d.getDate() + diff);
+    d.setHours(16, 0, 0, 0);
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const DETAIL_META = {
+  todo: { label: "补充说明（选填）", placeholder: "写下具体步骤、地点或注意事项…" },
+  note: { label: "例句 / 出处备注（选填）", placeholder: "补充英文例句、书名页码或灵感来源…" },
+  review: { label: "答案与解析（选填，列表默认折叠）", placeholder: "写下正确思路、防踩坑口诀或错因复盘…" },
+};
+
 export default function NoteModal({ open, editingItem, defaultCategory, onClose, onSaved, onToast }) {
   const [category, setCategory] = useState("todo");
   const [title, setTitle] = useState("");
+  const [dueAt, setDueAt] = useState("");
+  const [priority, setPriority] = useState("normal");
+  const [tags, setTags] = useState("");
   const [detail, setDetail] = useState("");
   const [splitDrafts, setSplitDrafts] = useState([]);
   const [splitting, setSplitting] = useState(false);
@@ -18,16 +50,24 @@ export default function NoteModal({ open, editingItem, defaultCategory, onClose,
     if (editingItem) {
       setCategory(editingItem.category || "todo");
       setTitle(editingItem.title || "");
+      setDueAt(toLocalInputValue(editingItem.due_at));
+      setPriority(editingItem.priority || "normal");
+      setTags((editingItem.tags || "").replace(/,/g, " "));
       setDetail(editingItem.detail || "");
     } else {
       setCategory(defaultCategory === "all" ? "todo" : defaultCategory || "todo");
       setTitle("");
+      setDueAt("");
+      setPriority("normal");
+      setTags("");
       setDetail("");
     }
     setTimeout(() => titleRef.current?.focus(), 20);
   }, [open, editingItem, defaultCategory]);
 
   if (!open) return null;
+
+  const detailMeta = DETAIL_META[category] || DETAIL_META.todo;
 
   async function handleSubmit() {
     const t = title.trim();
@@ -38,17 +78,25 @@ export default function NoteModal({ open, editingItem, defaultCategory, onClose,
       return;
     }
     setSaving(true);
+    const payload = {
+      category,
+      title: t,
+      detail: d,
+      due_at: dueAt ? dueAt.replace("T", " ") : "",
+      priority: category === "todo" ? priority : "normal",
+      tags: tags.trim(),
+    };
     try {
       if (editingItem) {
         await api(`/api/items/${editingItem.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ category, title: t, detail: d }),
+          body: JSON.stringify(payload),
         });
         onToast("已更新");
       } else {
         await api("/api/items", {
           method: "POST",
-          body: JSON.stringify({ category, title: t, detail: d }),
+          body: JSON.stringify(payload),
         });
         onToast("已存入手账");
       }
@@ -168,11 +216,68 @@ export default function NoteModal({ open, editingItem, defaultCategory, onClose,
         />
       </label>
 
+      <div className="form-two-col" style={{ marginTop: 12 }}>
+        <div className="field">
+          <span>{category === "todo" ? "截止时间（选填）" : "提醒 / 计划时间（选填）"}</span>
+          <input
+            type="datetime-local"
+            value={dueAt}
+            onChange={(e) => setDueAt(e.target.value)}
+          />
+          <div className="quick-time-row">
+            <button type="button" className="quick-time-chip" onClick={() => setDueAt(quickDueValue("today"))}>
+              今天
+            </button>
+            <button type="button" className="quick-time-chip" onClick={() => setDueAt(quickDueValue("tomorrow"))}>
+              明天
+            </button>
+            <button type="button" className="quick-time-chip" onClick={() => setDueAt(quickDueValue("friday"))}>
+              本周五
+            </button>
+            {dueAt && (
+              <button type="button" className="quick-time-chip clear" onClick={() => setDueAt("")}>
+                清除
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="field">
+          <span>标签（选填，空格分隔）</span>
+          <input
+            type="text"
+            placeholder="如：课程 英语 面试"
+            maxLength={60}
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+          />
+          {category === "todo" && (
+            <div className="priority-row" role="radiogroup" aria-label="优先级">
+              <span className="priority-label">优先级</span>
+              {[
+                { id: "low", label: "低" },
+                { id: "normal", label: "普通" },
+                { id: "high", label: "高" },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`priority-chip p-${p.id}${priority === p.id ? " active" : ""}`}
+                  onClick={() => setPriority(p.id)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       <label className="field" style={{ marginTop: 12 }}>
-        <span>详情 / 答案解析（选填）</span>
+        <span>{detailMeta.label}</span>
         <textarea
           rows={4}
-          placeholder="补充详情、英文例句或错题解析…"
+          placeholder={detailMeta.placeholder}
           maxLength={1200}
           value={detail}
           onChange={(e) => setDetail(e.target.value)}

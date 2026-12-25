@@ -19,11 +19,8 @@ import ChatPanel from "./components/ChatPanel.jsx";
 function createWelcomeMessage() {
   return {
     role: "assistant",
+    welcome: true,
     text: "你好，我是团团。有什么想梳理的待办、错题或知识库资料，直接问我即可。",
-    actions: [
-      { type: "prompt", label: "看看未搞定的记录，先做哪件？", prompt: "帮我看看今天未搞定的记录，先做哪一件最合适？" },
-      { type: "prompt", label: "HTTP 400/500 怎么排查？", prompt: "HTTP 400 和 500 接口报错怎么排查？" },
-    ],
   };
 }
 
@@ -35,6 +32,11 @@ export default function App() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [chatWidth, setChatWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("tt_chat_width"));
+    return Number.isFinite(saved) && saved >= 300 && saved <= 720 ? saved : 368;
+  });
+  const [resizingChat, setResizingChat] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
 
@@ -163,10 +165,15 @@ export default function App() {
       if (!recs.length) {
         setMessages([createWelcomeMessage()]);
       } else {
-        const list = [];
+        const list = [createWelcomeMessage()];
         recs.forEach((r) => {
-          list.push({ role: "user", text: r.question });
-          list.push({ role: "assistant", text: r.reply });
+          list.push({ role: "user", text: r.question, imageUrl: r.image_data_url || "" });
+          list.push({
+            role: "assistant",
+            text: r.reply,
+            kbHits: r.kb_hits || [],
+            actions: r.actions || [],
+          });
         });
         setMessages(list);
       }
@@ -444,6 +451,16 @@ export default function App() {
             return next;
           });
           loadSessions();
+          if (payload.saved_items?.length > 0) {
+            loadItems();
+            const first = payload.saved_items[0];
+            const catName = CAT_LABELS[first.category] || "记录";
+            showToast(
+              payload.saved_items.length === 1
+                ? `已自动写入${catName}：${first.title}`
+                : `已自动写入 ${payload.saved_items.length} 条记录`
+            );
+          }
         } else if (eventName === "error") {
           throw new Error(payload.error || "流式输出中断");
         }
@@ -546,17 +563,44 @@ export default function App() {
     }
   }
 
+  const handleStartResizeChat = useCallback((e) => {
+    if (window.innerWidth <= 920) return;
+    e.preventDefault();
+    setResizingChat(true);
+    let latest = chatWidth;
+    const onMove = (ev) => {
+      const minW = 310;
+      const maxW = Math.max(minW, Math.min(700, window.innerWidth - (sidebarCollapsed ? 320 : 520)));
+      latest = Math.round(Math.min(maxW, Math.max(minW, window.innerWidth - ev.clientX)));
+      setChatWidth(latest);
+    };
+    const onUp = () => {
+      setResizingChat(false);
+      localStorage.setItem("tt_chat_width", String(latest));
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }, [chatWidth, sidebarCollapsed]);
+
+  const handleResetChatWidth = useCallback(() => {
+    setChatWidth(368);
+    localStorage.setItem("tt_chat_width", "368");
+  }, []);
+
   const shellClass = [
     "app-shell",
     sidebarCollapsed ? "sidebar-collapsed" : "",
     chatCollapsed ? "chat-collapsed" : "",
+    resizingChat ? "resizing-chat" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
   return (
     <>
-      <div className={shellClass}>
+      <div className={shellClass} style={{ "--chat-width": `${chatWidth}px` }}>
         <Sidebar
           activeView={activeView}
           activeCat={activeCat}
@@ -696,6 +740,9 @@ export default function App() {
           offline={offline}
           isDemo={isDemo}
           modelName={settings?.chat_model}
+          resizing={resizingChat}
+          onStartResize={handleStartResizeChat}
+          onResetWidth={handleResetChatWidth}
           items={items}
           kbDocs={kbDocs}
           sessions={sessions}

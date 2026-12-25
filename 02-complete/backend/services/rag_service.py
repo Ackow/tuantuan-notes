@@ -291,7 +291,20 @@ def init_rag():
 
     if doc_count == 0:
         for title, content, source in SEED_DOCS:
-            add_document(title, content, source)
+            try:
+                add_document(title, content, source)
+            except ValueError:
+                # 首次启动时若网络不可达或嵌入接口暂不可用，降级仅写入 SQLite 切片，不阻塞启动
+                ts = _now()
+                with closing(sqlite3.connect(DB)) as db, db:
+                    cur = db.execute(
+                        "INSERT INTO kb_documents(title, content, source, chunk_count, created_at) VALUES (?, ?, ?, 1, ?)",
+                        (title, content, source, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO kb_chunks(doc_id, chunk_index, content, embedding) VALUES (?, 0, ?, '')",
+                        (cur.lastrowid, content),
+                    )
     elif has_embedding_config():
         col = _get_collection()
         if col is not None and col.count() == 0:
@@ -483,7 +496,8 @@ def search_dual_track(query, top_k=None, mode=None):
     active_mode = mode or cfg["rag_mode"]
     kw_weight = float(cfg["rag_kw_weight"])
     vec_weight = float(cfg["rag_vec_weight"])
-    min_vec_sim = float(cfg["rag_min_score"])
+    # bge-m3 等稠密中文向量对无关句子的基线余弦相似度通常在 0.30~0.44，保底 0.48 防误召回
+    min_vec_sim = max(float(cfg["rag_min_score"]), 0.48)
 
     with closing(sqlite3.connect(DB)) as db:
         rows = db.execute(
@@ -580,10 +594,14 @@ def search_dual_track(query, top_k=None, mode=None):
     kw_rank_map = {cid: idx + 1 for idx, cid in enumerate(kw_ranked)}
     vec_rank_map = {cid: idx + 1 for idx, cid in enumerate(vec_ranked)}
 
+    pure_vec_min = max(min_vec_sim, 0.60)
     fused = []
     for cid in candidates:
         in_kw = cid in kw_rank_map
         in_vec = cid in vec_rank_map
+        # 仅向量轨命中且无任何关键词重叠时，要求更高余弦相似度（防 bge-m3 跨题误召回）
+        if in_vec and not in_kw and vec_scores.get(cid, 0.0) < pure_vec_min:
+            continue
         rrf = 0.0
         if in_kw:
             rrf += kw_weight / (60.0 + kw_rank_map[cid])

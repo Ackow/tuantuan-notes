@@ -31,7 +31,7 @@ def get_pending_items(limit=6):
         return []
     with closing(sqlite3.connect(DB)) as db:
         rows = db.execute(
-            "SELECT id, category, title, detail FROM items WHERE is_done = 0 ORDER BY id DESC LIMIT ?",
+            "SELECT id, category, title, detail, due_at, priority, tags FROM items WHERE is_done = 0 ORDER BY id DESC LIMIT ?",
             (int(limit),),
         ).fetchall()
     return [
@@ -41,6 +41,9 @@ def get_pending_items(limit=6):
             "category_label": CATEGORY_LABELS.get(r[1], r[1]),
             "title": r[2],
             "detail": r[3],
+            "due_at": r[4] or "",
+            "priority": r[5] or "normal",
+            "tags": r[6] or "",
         }
         for r in rows
     ]
@@ -53,7 +56,7 @@ def get_items_by_ids(item_ids):
     placeholders = ",".join("?" for _ in clean_ids)
     with closing(sqlite3.connect(DB)) as db:
         rows = db.execute(
-            f"SELECT id, category, title, detail, is_done FROM items WHERE id IN ({placeholders})",
+            f"SELECT id, category, title, detail, is_done, due_at, priority, tags FROM items WHERE id IN ({placeholders})",
             clean_ids,
         ).fetchall()
     return [
@@ -64,6 +67,9 @@ def get_items_by_ids(item_ids):
             "title": r[2],
             "detail": r[3],
             "is_done": int(r[4]),
+            "due_at": r[5] or "",
+            "priority": r[6] or "normal",
+            "tags": r[7] or "",
         }
         for r in rows
     ]
@@ -74,8 +80,16 @@ def format_context_slip(items):
         return "（当前没有未搞定的记录）"
     lines = []
     for idx, it in enumerate(items, 1):
+        meta = []
+        if it.get("priority") == "high":
+            meta.append("高优先")
+        if it.get("due_at"):
+            meta.append(f"截止 {it['due_at']}")
+        if it.get("tags"):
+            meta.append(f"标签:{it['tags']}")
+        meta_str = f"（{' / '.join(meta)}）" if meta else ""
         extra = f"｜备注：{it['detail'][:80]}" if it.get("detail") else ""
-        lines.append(f"{idx}. [{it['category_label']}] {it['title']}{extra}")
+        lines.append(f"{idx}. [{it['category_label']}] {it['title']}{meta_str}{extra}")
     return "\n".join(lines)
 
 
