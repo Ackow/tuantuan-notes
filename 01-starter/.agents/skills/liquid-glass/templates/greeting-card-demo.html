@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>你好，今天开始做网页 — 液态玻璃质感版</title>
+  <link rel="stylesheet" href="../assets/liquid-glass.css" />
+  <style>
+    .demo-shell {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 36px 20px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .lg-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .lg-brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #38bdf8, #007aff);
+      box-shadow: 0 0 10px rgba(0, 122, 255, 0.6);
+    }
+    .meta-grid {
+      margin-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .meta-label {
+      font-size: 13px;
+      color: var(--lg-text-muted);
+      margin-bottom: 6px;
+    }
+    .meta-value {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--lg-text-primary);
+    }
+    .actions-row {
+      margin-top: 26px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .status-toast {
+      margin-top: 16px;
+      font-size: 14px;
+      color: var(--lg-accent);
+      min-height: 22px;
+      font-weight: 600;
+    }
+    @media (max-width: 640px) {
+      .meta-grid { grid-template-columns: 1fr; }
+      .lg-card { padding: 24px 22px; }
+    }
+  </style>
+</head>
+<body class="lg-ambient-canvas">
+  <!-- 内联 SVG 柔和光学折射定义 -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;">
+    <defs>
+      <filter id="lg-refraction-soft" x="-5%" y="-5%" width="110%" height="110%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="waveMap" />
+        <feGaussianBlur in="waveMap" stdDeviation="2.5" result="smoothMap" />
+        <feDisplacementMap in="SourceGraphic" in2="smoothMap" scale="8" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+
+  <main class="demo-shell">
+    <!-- L2 悬浮胶囊导航栏 -->
+    <header class="lg-nav-pill" data-lg-specular>
+      <div class="lg-brand">
+        <span class="lg-brand-dot" aria-hidden="true"></span>
+        <span>VibeCoding 练习室</span>
+      </div>
+      <button type="button" id="themeBtn" class="lg-btn-glass" style="padding: 8px 16px; font-size: 14px;">
+        切换深空玻璃
+      </button>
+    </header>
+
+    <!-- L1 主液态玻璃名片卡片 -->
+    <section class="lg-card" data-lg-specular>
+      <span class="lg-badge">Liquid Glass Skill 已生效</span>
+      <h1 class="lg-title" id="greetingHeading">你好，今天开始做网页</h1>
+      <p class="lg-subtitle">
+        这是你通过自然语言与配套设计技能生成的第一个液态玻璃页面。试着移动鼠标划过卡片表面，感受柔和的镜面高光与通透景深。
+      </p>
+
+      <div class="meta-grid">
+        <div class="lg-subpanel">
+          <div class="meta-label">当前状态</div>
+          <div class="meta-value" id="visitStatus">本地预览已就绪</div>
+        </div>
+        <div class="lg-subpanel">
+          <div class="meta-label">材质层级</div>
+          <div class="meta-value">三层光学景深</div>
+        </div>
+        <div class="lg-subpanel">
+          <div class="meta-label">当前时间</div>
+          <div class="meta-value" id="clockText">--:--:--</div>
+        </div>
+      </div>
+
+      <div class="actions-row">
+        <button type="button" id="cheerBtn" class="lg-btn-primary">打卡开工</button>
+        <button type="button" id="resetBtn" class="lg-btn-glass">恢复初始状态</button>
+      </div>
+      <div class="status-toast" id="toastText" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script src="../assets/specular-motion.js"></script>
+  <script>
+    const themeBtn = document.getElementById("themeBtn");
+    const cheerBtn = document.getElementById("cheerBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const toastText = document.getElementById("toastText");
+    const visitStatus = document.getElementById("visitStatus");
+    const clockText = document.getElementById("clockText");
+
+    let count = 0;
+
+    function updateClock() {
+      const now = new Date();
+      clockText.textContent = now.toTimeString().slice(0, 8);
+    }
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      if (isDark) {
+        document.documentElement.removeAttribute("data-theme");
+        themeBtn.textContent = "切换深空玻璃";
+      } else {
+        document.documentElement.setAttribute("data-theme", "dark");
+        themeBtn.textContent = "切换亮色霜雾";
+      }
+    });
+
+    cheerBtn.addEventListener("click", () => {
+      count += 1;
+      visitStatus.textContent = `已完成第 ${count} 次开工打卡`;
+      toastText.textContent = "打卡成功！原有问候语完整保留，液态玻璃交互运行正常。";
+    });
+
+    resetBtn.addEventListener("click", () => {
+      count = 0;
+      visitStatus.textContent = "本地预览已就绪";
+      toastText.textContent = "已恢复初始状态。";
+    });
+  </script>
+</body>
+</html>

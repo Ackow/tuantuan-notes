@@ -1,0 +1,4 @@
+interface:
+  display_name: "液态玻璃质感（liquid-glass）"
+  short_description: "为网页一键赋予 iOS 27 风格液态玻璃材质、镜面高光描边与轻盈动态交互"
+  default_prompt: "请使用 $liquid-glass 技能，在不改动原有文案和功能的前提下，将当前页面升级为通透的液态玻璃质感（单页项目请将样式与脚本直接内联到 HTML），完成后输出【Liquid Glass 质检回执】。"
