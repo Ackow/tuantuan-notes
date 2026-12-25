@@ -1,0 +1,38 @@
+<!--
+  VibeCoding Liquid Glass — SVG 光学折射与柔光滤镜片段
+  用法：将本 SVG 内联放入 <body> 顶部（不可见），在需要轻微曲面折射的局部装饰层使用
+  filter: url(#lg-refraction-soft); 或在支持 SVG backdrop-filter 的浏览器叠加柔和折射。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;">
+  <defs>
+    <!-- 柔和曲面液体折射滤镜 -->
+    <filter id="lg-refraction-soft" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feTurbulence
+        type="fractalNoise"
+        baseFrequency="0.012 0.018"
+        numOctaves="2"
+        seed="7"
+        result="waveMap" />
+      <feGaussianBlur in="waveMap" stdDeviation="2.5" result="smoothMap" />
+      <feDisplacementMap
+        in="SourceGraphic"
+        in2="smoothMap"
+        scale="8"
+        xChannelSelector="R"
+        yChannelSelector="G" />
+    </filter>
+
+    <!-- 边缘微色散棱镜光泽滤镜（仅建议用于大按钮或徽章光环） -->
+    <filter id="lg-refraction-prism" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="2" seed="19" result="noise" />
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="11" xChannelSelector="R" yChannelSelector="B" result="bent" />
+      <feColorMatrix
+        in="bent"
+        type="matrix"
+        values="1.03 0    0    0 0
+                0    1.01 0    0 0
+                0    0    1.06 0 0
+                0    0    0    1 0" />
+    </filter>
+  </defs>
+</svg>

@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据统计 · 团团笔记</title>
+<link rel="icon" href="static/img/logo_squircle.png">
+<style>
+  :root {
+    --bg-canvas: #F3F2EC;
+    --dot-color: rgba(45, 106, 94, 0.14);
+    --bg-card: rgba(255, 255, 255, 0.76);
+    --bg-subtle: rgba(234, 231, 223, 0.75);
+    --border: rgba(255, 255, 255, 0.85);
+    --ink: #222523;
+    --ink-2: #545B57;
+    --ink-3: #848A86;
+    --accent: #2D6A5E;
+    --accent-soft: rgba(45, 106, 94, 0.12);
+    --c-todo: #D46A4C;
+    --c-note: #C48B3B;
+    --c-review: #5B6EB5;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background-color: var(--bg-canvas);
+    background-image:
+      radial-gradient(var(--dot-color) 1.15px, transparent 1.15px),
+      radial-gradient(640px circle at 14% 8%, rgba(164, 212, 196, 0.24), transparent 62%),
+      radial-gradient(560px circle at 88% 84%, rgba(242, 212, 178, 0.20), transparent 64%);
+    background-size: 20px 20px, 100% 100%, 100% 100%;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.6;
+    padding: 32px 20px 64px;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .wrap {
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand img { width: 28px; height: 28px; border-radius: 8px; }
+  .brand strong { font-size: 16px; font-weight: 600; }
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: var(--bg-card);
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+    backdrop-filter: blur(18px) saturate(180%);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.92), 0 2px 8px rgba(26, 36, 32, 0.05);
+    text-decoration: none;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .back-link:hover { color: var(--ink); }
+
+  .summary-card {
+    background: var(--bg-card);
+    -webkit-backdrop-filter: blur(20px) saturate(185%);
+    backdrop-filter: blur(20px) saturate(185%);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.94), 0 4px 16px rgba(26, 36, 32, 0.055);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .summary-headline { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+  .summary-sub { font-size: 13px; color: var(--ink-3); }
+  .num-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--bg-canvas);
+  }
+  .num-item span { display: block; font-size: 12px; color: var(--ink-3); }
+  .num-item strong { font-size: 22px; font-weight: 600; }
+
+  .section-title { font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+
+  .days-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 8px;
+    align-items: end;
+    height: 112px;
+    padding-top: 10px;
+  }
+  .day-col {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+  .day-bar {
+    width: 100%;
+    max-width: 32px;
+    border-radius: 6px 6px 3px 3px;
+    background: var(--accent-soft);
+    transition: height 0.25s;
+  }
+  .day-col.has-data .day-bar { background: var(--accent); }
+
+  .cat-rows { display: flex; flex-direction: column; gap: 13px; }
+  .cat-row { display: flex; flex-direction: column; gap: 5px; }
+  .cat-top { display: flex; justify-content: space-between; font-size: 13px; }
+  .cat-track {
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+  .cat-fill { height: 100%; border-radius: 999px; }
+
+  .done-list { display: flex; flex-direction: column; }
+  .done-item {
+    padding: 9px 0;
+    border-bottom: 1px solid var(--bg-canvas);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13.5px;
+  }
+  .done-item:last-child { border-bottom: none; }
+  .done-item small { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+
+  @media (max-width: 560px) {
+    body { padding: 18px 14px 40px; }
+    .summary-card { padding: 16px; }
+    .num-strip { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <img src="static/img/logo_squircle.png" alt="团团笔记">
+      <strong>团团笔记 · 数据统计</strong>
+    </div>
+    <a class="back-link" href="/"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg><span>返回手账</span></a>
+  </header>
+
+  <section class="summary-card">
+    <div>
+      <h1 class="summary-headline" id="headline">正在读取本地统计…</h1>
+      <p class="summary-sub" id="subline">全部数据直接从本机 SQLite 统计，不消耗模型额度</p>
+    </div>
+    <div class="num-strip tabular">
+      <div class="num-item">
+        <span>累计记录</span>
+        <strong id="nTotal">-</strong>
+      </div>
+      <div class="num-item">
+        <span>进行中 / 待回顾</span>
+        <strong id="nPending">-</strong>
+      </div>
+      <div class="num-item">
+        <span>已完成 / 已归档</span>
+        <strong id="nDone">-</strong>
+      </div>
+      <div class="num-item">
+        <span>知识库资料</span>
+        <strong id="nKb">-</strong>
+      </div>
+    </div>
+  </section>
+
+  <section class="summary-card">
+    <h2 class="section-title">近 7 日新增记录</h2>
+    <div class="days-grid tabular" id="daysGrid"></div>
+  </section>
+
+  <section class="summary-card">
+    <h2 class="section-title">三类内容推进情况</h2>
+    <div class="cat-rows tabular" id="catRows"></div>
+  </section>
+
+  <section class="summary-card">
+    <h2 class="section-title">最近完成与归档</h2>
+    <div class="done-list" id="doneList"></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const COLORS = { todo: "var(--c-todo)", note: "var(--c-note)", review: "var(--c-review)" };
+  const $ = (id) => document.getElementById(id);
+
+  async function loadStats() {
+    try {
+      const res = await fetch("/api/stats");
+      const d = await res.json();
+      $("nTotal").textContent = d.total;
+      $("nPending").textContent = d.pending;
+      $("nDone").textContent = d.done;
+      $("nKb").textContent = d.knowledge_count ?? 0;
+      $("headline").textContent = d.total
+        ? `共记下 ${d.total} 条内容，已搞定 ${d.done} 条`
+        : "还没有记录，回到主页写下第一条吧";
+      $("subline").textContent = `纯本地 SQLite 统计 · 知识库模式：${d.kb_mode || "本地关键词检索"} · 对话 ${d.ai_interactions || 0} 次`;
+
+      const days = d.recent_days || [];
+      const maxCnt = Math.max(1, ...days.map((x) => x.count));
+      const dg = $("daysGrid");
+      dg.textContent = "";
+      days.forEach((day) => {
+        const col = document.createElement("div");
+        col.className = "day-col" + (day.count > 0 ? " has-data" : "");
+        const num = document.createElement("span");
+        num.textContent = day.count ? String(day.count) : "";
+        const bar = document.createElement("div");
+        bar.className = "day-bar";
+        bar.style.height = `${Math.max(6, Math.round((day.count / maxCnt) * 68))}px`;
+        const lbl = document.createElement("span");
+        lbl.textContent = day.date;
+        col.append(num, bar, lbl);
+        dg.appendChild(col);
+      });
+
+      const cr = $("catRows");
+      cr.textContent = "";
+      (d.by_category || []).forEach((c) => {
+        const pct = c.total ? Math.round((c.done / c.total) * 100) : 0;
+        const row = document.createElement("div");
+        row.className = "cat-row";
+        const top = document.createElement("div");
+        top.className = "cat-top";
+        top.innerHTML = `<span>${c.label}</span><span>${c.done} / ${c.total} 已完成（${pct}%）</span>`;
+        const tr = document.createElement("div");
+        tr.className = "cat-track";
+        const fl = document.createElement("div");
+        fl.className = "cat-fill";
+        fl.style.width = `${pct}%`;
+        fl.style.background = COLORS[c.category] || "var(--accent)";
+        tr.appendChild(fl);
+        row.append(top, tr);
+        cr.appendChild(row);
+      });
+
+      const dl = $("doneList");
+      dl.textContent = "";
+      const list = d.recent_done || [];
+      if (!list.length) {
+        const p = document.createElement("p");
+        p.style.cssText = "font-size:13px;color:var(--ink-3);";
+        p.textContent = "暂无已归档记录。在主页给待办打钩或把复盘标为已掌握后会出现在这里。";
+        dl.appendChild(p);
+      } else {
+        list.forEach((it) => {
+          const item = document.createElement("div");
+          item.className = "done-item";
+          const t = document.createElement("span");
+          t.textContent = `[${it.category}] ${it.title}`;
+          const tm = document.createElement("small");
+          tm.textContent = it.created_at;
+          item.append(t, tm);
+          dl.appendChild(item);
+        });
+      }
+    } catch (_) {
+      $("headline").textContent = "请先启动 5054 本机后端服务后再查看统计";
+    }
+  }
+  loadStats();
+})();
+</script>
+</body>
+</html>
